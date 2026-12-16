@@ -15,7 +15,6 @@ ALIASES = {
     "gmm": "GaussianMixture", "gaussianmixture": "GaussianMixture",
     "spectral": "SpectralClustering", "spectralclustering": "SpectralClustering",
 }
-NEEDS_K = {"KMeans", "MiniBatchKMeans", "AgglomerativeClustering", "GaussianMixture", "SpectralClustering"}
 
 # Effect of a dataset characteristic on an algorithm, from worst to best:
 # FAIL makes it unsuitable, CAP limits it to "low", each WARN lowers it one level from "high".
