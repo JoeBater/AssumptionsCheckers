@@ -70,7 +70,7 @@ def test_kmeans_is_unsuitable_for_non_convex_clusters(make):
     suitability = _suitability(checker)
     for algorithm in ("KMeans", "MiniBatchKMeans", "GaussianMixture"):
         assert suitability[algorithm] == "unsuitable"
-    for algorithm in ("DBSCAN", "OPTICS", "SpectralClustering"):
+    for algorithm in ("DBSCAN", "OPTICS", "HDBSCAN", "SpectralClustering"):
         assert suitability[algorithm] == "high"
 
 
@@ -108,6 +108,7 @@ def test_unequal_variance_and_density_favour_gmm_and_optics():
     suitability = _suitability(checker)
     assert suitability["GaussianMixture"] == "high"
     assert suitability["OPTICS"] == "high"
+    assert suitability["HDBSCAN"] == "high"
     assert LEVELS[suitability["KMeans"]] < LEVELS["high"]
     assert LEVELS[suitability["DBSCAN"]] < LEVELS[suitability["OPTICS"]]
 
@@ -117,6 +118,7 @@ def test_background_noise_favours_density_based_methods():
     assert results["outliers"]["has_noise"] is True
     suitability = _suitability(checker)
     assert suitability["DBSCAN"] == "high"
+    assert suitability["HDBSCAN"] == "high"
     assert LEVELS[suitability["KMeans"]] < LEVELS[suitability["DBSCAN"]]
 
 
@@ -354,3 +356,53 @@ def test_inconclusive_shape_note_agrees_with_the_regions_found():
     notes = " ".join(_notes(checker, "KMeans"))
     assert "no separated dense regions" not in notes
     assert "inconclusive" in notes
+
+
+def test_every_algorithm_is_a_scikit_learn_estimator_with_a_full_set_of_entries():
+    from sklearn import cluster, mixture
+    from assumptions.ClusteringAssumptionsChecker import ALGORITHMS, ALIASES, BASELINE, PROPERTIES, RULES
+    assert all(hasattr(cluster, a) or hasattr(mixture, a) for a in ALGORITHMS)
+    assert set(ALGORITHMS) == set(BASELINE) == set(PROPERTIES) == set(ALIASES.values())
+    assert all(set(by_algorithm) <= set(ALGORITHMS) for _, _, by_algorithm in RULES)
+
+
+def test_overlapping_clusters_lower_hdbscan():
+    X = datasets.make_blobs(500, centers=3, random_state=2, cluster_std=0.8)[0]
+    checker, results = _run(_frame(X), algorithm="hdbscan")
+    assert checker.algorithm == "HDBSCAN"
+    assert results["cluster_shape"]["overlapping"] is True
+    assert results["status"] == "conditionally_permissible"
+    assert "overlap or touch" in results["reason"]
+
+
+def test_large_n_lowers_optics_but_not_hdbscan():
+    df = _frame(datasets.make_blobs(12_000, centers=3, random_state=1)[0])
+    suitability = _suitability(_run(df)[0])
+    assert suitability["HDBSCAN"] == "high"
+    assert suitability["OPTICS"] == "medium"
+
+
+def test_hdbscan_missing_value_note_matches_its_behaviour():
+    from sklearn.cluster import HDBSCAN
+    df = _blobs()
+    df.loc[0, "x0"] = np.nan
+    assert HDBSCAN().fit_predict(df)[0] == -3
+    checker, _ = _run(df)
+    assert any("label -3" in note for note in _notes(checker, "HDBSCAN"))
+    assert not any("Does not accept missing values" in note for note in _notes(checker, "HDBSCAN"))
+    assert any("Does not accept missing values" in note for note in _notes(checker, "DBSCAN"))
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_following_the_optics_advice_finds_the_clusters(seed):
+    import re
+    from sklearn.cluster import OPTICS
+    from sklearn.metrics import adjusted_rand_score
+    X, y = datasets.make_blobs(500, centers=[[0, 0], [8, 0], [0, 8]], random_state=seed)
+    checker, _ = _run(_frame(X))
+    advice = next(n for n in _notes(checker, "OPTICS") if "min_cluster_size" in n)
+    min_samples = int(re.search(r"min_samples ≈ (\d+)", advice)[1])
+    min_cluster_size = float(re.search(r"min_cluster_size=([\d.]+)", advice)[1])
+    labels = OPTICS(min_samples=min_samples, min_cluster_size=min_cluster_size).fit_predict(X)
+    assert labels.max() + 1 == 3
+    assert adjusted_rand_score(y, labels) > 0.7

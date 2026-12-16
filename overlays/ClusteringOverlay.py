@@ -165,7 +165,7 @@ class ClusteringOverlay(MissingnessAwareOverlay):
             "notes": notes,
             "recommendation": (
                 "Encode categoricals, or use a mixed-type method: Gower distances with "
-                "metric='precomputed' (Agglomerative, DBSCAN, OPTICS) or K-Prototypes."
+                "metric='precomputed' (Agglomerative, DBSCAN, OPTICS, HDBSCAN) or K-Prototypes."
                 if mixed else None
             ),
         }
@@ -251,7 +251,7 @@ class ClusteringOverlay(MissingnessAwareOverlay):
             "has_noise": has_noise,
             "outlier_frac": round(frac, 4),
             "notes": notes,
-            "recommendation": ("Use a method with a noise label (DBSCAN, OPTICS) or remove "
+            "recommendation": ("Use a method with a noise label (DBSCAN, OPTICS, HDBSCAN) or remove "
                                "outliers before partitioning." if has_noise else None),
         }
 

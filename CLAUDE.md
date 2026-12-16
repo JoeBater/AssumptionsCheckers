@@ -52,7 +52,7 @@ The regression, classification and clustering checkers extend `BaseAssumptionsCh
 
 With no target, `ClusteringOverlay` infers structure from the data. It finds density-connected regions with a mutual k-NN graph, then tests whether K-Means or a Gaussian mixture reproduces them. That decides whether the shape is `globular`, `ellipsoidal` or `non_convex`. The module docstring explains the method, and all thresholds are constants at the top of the file. Geometry runs on a standardised sample of at most `max_samples` rows, and expensive steps are cached properties shared between checks.
 
-`ClusteringAssumptionsChecker` is table-driven, unlike the other two, which use if/elif branches. `_facts()` flattens the check results, and each entry in `RULES` maps a condition on those facts to an effect per algorithm: `FAIL` (unsuitable), `CAP` (at most low), `WARN` (down one level), `NOTE` or `GOOD`. To add an algorithm, update `ALGORITHMS`, `ALIASES`, `BASELINE`, `PROPERTIES` and the relevant `RULES` entries.
+`ClusteringAssumptionsChecker` is table-driven, unlike the other two, which use if/elif branches. `_facts()` flattens the check results, and each entry in `RULES` maps a condition on those facts to an effect per algorithm: `FAIL` (unsuitable), `CAP` (at most low), `WARN` (down one level), `NOTE` or `GOOD`. Only scikit-learn algorithms are in scope. To add one, update `ALGORITHMS`, `ALIASES`, `BASELINE`, `PROPERTIES` and the relevant `RULES` entries.
 
 Clustering tests use synthetic data whose geometry is known by construction (blobs, moons, circles). Verdicts near a threshold can flip with the random seed, so check several seeds when changing one.
 
