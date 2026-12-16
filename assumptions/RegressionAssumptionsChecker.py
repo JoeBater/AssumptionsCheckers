@@ -2,7 +2,26 @@ from overlays.SharedOverlay import SharedOverlay
 from overlays.RegressionOverlay import RegressionOverlay
 from assumptions._common import NO_ALGORITHM_NOTE, BaseAssumptionsChecker, verdict
 
+REGULARISED_MODELS = {
+    "Ridge": "L2 regularisation stabilises correlated coefficients",
+    "Lasso": "L1 regularisation selects features, and may pick arbitrarily among correlated ones",
+    "ElasticNet": "Combines L1 and L2 regularisation, which balances selection with correlated features",
+}
+LINEAR_MODELS = ["LinearRegression", *REGULARISED_MODELS]
+SCALE_SENSITIVE_MODELS = ["SVR", "KNeighborsRegressor"]
+TREE_MODELS = ["RandomForestRegressor", "GradientBoostingRegressor", "DecisionTreeRegressor"]
+
+LINEAR_CHECKS = ["linearity", "multicollinearity", "homoscedasticity", "scaling", "normality"]
+RELEVANT_CHECKS = {
+    **{a: LINEAR_CHECKS for a in LINEAR_MODELS},
+    **{a: ["scaling"] for a in SCALE_SENSITIVE_MODELS},
+    **{a: ["tree_suitability", "scaling"] for a in TREE_MODELS},
+}
+
+
 class RegressionAssumptionsChecker(BaseAssumptionsChecker):
+    CHECKS = [*LINEAR_CHECKS, "tree_suitability"]
+
     def __init__(self, df, target, algorithm=None, visualize=False, missingness_threshold=0.5):
         """
         Initialize the checker with data, target variable, and model parameters.
@@ -11,235 +30,171 @@ class RegressionAssumptionsChecker(BaseAssumptionsChecker):
         # RegressionOverlay normalises missing tokens, so build it before SharedOverlay
         self.regression_overlay = RegressionOverlay(self.df, target, visualize, missingness_threshold=missingness_threshold, suppress_missing_warnings=True)
         self.overlay = SharedOverlay(self.df, target, visualize, missingness_threshold=missingness_threshold, suppress_missing_warnings=True)
-        
+
         # Generate consolidated missingness analysis
         self.missingness_analysis = self._generate_missingness_analysis()
+
+    def _run_check(self, name):
+        return {
+            "linearity": self.regression_overlay.check_linearity,
+            "multicollinearity": self.regression_overlay.check_multicollinearity,
+            "homoscedasticity": self.regression_overlay.check_heteroscedasticity,
+            "normality": self.regression_overlay.check_residual_normality,
+            "scaling": self.overlay.check_scaling,
+            "tree_suitability": self.overlay.check_tree_suitability,
+        }[name]()
 
     # =======================================
     # Orchestrator
     # =======================================
     def check_assumptions(self):
-        """Run relevant checks depending on algorithm."""
+        """Run the checks relevant to the algorithm, or run them all and rank every model."""
         self.results = {}
+        self.report["assumptions"] = self.results
 
         if self.algorithm is None:
             print(NO_ALGORITHM_NOTE)
             self.recommend_models()
+            return self.results
 
-        elif self.algorithm in ["LinearRegression", "Ridge", "Lasso", "ElasticNet"]:
-            self.results["linearity"] = self.regression_overlay.check_linearity()
-            self.results["multicollinearity"] = self.regression_overlay.check_multicollinearity()
-            self.results["homoscedasticity"] = self.regression_overlay.check_heteroscedasticity()
-            self.results["scaling"] = self.overlay.check_scaling()
-            self.results["normality"] = self.regression_overlay.check_residual_normality()
-            #self.results["outliers"] = self.regression_overlay.check_outliers_influential_points()
-
-            # Heteroscedasticity leaves coefficients unbiased but invalidates standard errors
-            is_homoscedastic = verdict(self.results["homoscedasticity"], "homoscedasticity")
-            if is_homoscedastic is False:
-                self.results["status"] = "conditionally_permissible"
-                self.results["reason"] = (
-                    f"Residuals are heteroscedastic: {self.algorithm} coefficient estimates remain unbiased, "
-                    "but standard errors and p-values are unreliable. Consider heteroscedasticity-robust "
-                    "standard errors (e.g. HC3), transforming the target (e.g. log), or weighted least squares."
-                )
-            elif is_homoscedastic is None:
-                self.results["status"] = "unknown"
-                self.results["reason"] = (
-                    "Homoscedasticity check was skipped (see the data quality summary), "
-                    "so suitability could not be assessed."
-                )
-            else:
-                self.results["status"] = "suitable"
-
-            if self.algorithm == "LinearRegression":
-                self.results["scaling"]["required_for_model"] = False
-                self.results["scaling"]["notes"] += " Scaling is optional for ordinary least squares: predictions are unaffected by rescaling."
-            else:
-                self.results["scaling"]["required_for_model"] = True
-                self.results["scaling"]["notes"] += " Scaling is required for this algorithm: its penalty is scale-sensitive."
-
-        elif self.algorithm in ["SVR", "KNeighborsRegressor"]:
-            scaling_check = self.overlay.check_scaling()
-            self.results["scaling"] = scaling_check
-
-            self.results["status"] = "conditionally_permissible"
-            self.results["scaling"]["required_for_model"] = True
-            self.results["scaling"]["notes"] += " Scaling is required for this algorithm."
-
-
-        elif self.algorithm in ["DecisionTreeRegressor", "RandomForestRegressor", "GradientBoostingRegressor"]:
-            tree_check = self.overlay.check_tree_suitability()
-            scaling_check = self.overlay.check_scaling()
-
-            self.results["tree_suitability"] = tree_check
-            self.results["scaling"] = scaling_check
-
-            if not tree_check["tree_suitability"]:
-                self.results["status"] = "conditionally_unsuitable"
-                self.results["reason"] = tree_check["notes"]
-            else:
-                self.results["status"] = "suitable"
-                self.results["reason"] = "Tree-based models do not assume linearity or homoscedasticity."
-
-            self.results["scaling"]["required_for_model"] = False
-            self.results["scaling"]["notes"] += " Scaling is optional for this algorithm."
-
-        else:
+        if self.algorithm not in RELEVANT_CHECKS:
             self.results["status"] = "unknown"
             self.results["reason"] = f"Algorithm {self.algorithm} not recognized."
             self.help_algorithms()
+            return self.results
 
-        self.report["assumptions"] = self.results
+        self._run_checks(RELEVANT_CHECKS[self.algorithm])
+        scaling = self.results["scaling"]
+        scaling["required_for_model"] = self.algorithm in REGULARISED_MODELS or self.algorithm in SCALE_SENSITIVE_MODELS
+        if self.algorithm == "LinearRegression":
+            scaling["notes"] += " Scaling is optional for ordinary least squares: predictions are unaffected by rescaling."
+        elif self.algorithm in REGULARISED_MODELS:
+            scaling["notes"] += " Scaling is required for this algorithm: its penalty is scale-sensitive."
+        elif self.algorithm in SCALE_SENSITIVE_MODELS:
+            scaling["notes"] += " Scaling is required for this algorithm."
+        else:
+            scaling["notes"] += " Scaling is optional for this algorithm."
+
+        entry = self._assess(self.algorithm)
+        self.results.update(status=entry["status"], reason=entry["reason"],
+                            preprocessing=entry["preprocessing"], advice=entry["notes"])
         return self.results
+
+    # =======================================
+    # Assessment, shared by single-algorithm checks and the ranking
+    # =======================================
+    def _assess(self, algorithm):
+        """Rate one algorithm from the checks relevant to it."""
+        if algorithm in LINEAR_MODELS:
+            return self._assess_linear(algorithm)
+        if algorithm in SCALE_SENSITIVE_MODELS:
+            return self._assess_scale_sensitive(algorithm)
+        return self._assess_tree(algorithm)
+
+    def _assess_linear(self, algorithm):
+        is_ols = algorithm == "LinearRegression"
+        is_linear = verdict(self.results["linearity"], "linearity")
+        is_collinear = verdict(self.results["multicollinearity"], "has_multicollinearity")
+        is_homoscedastic = verdict(self.results["homoscedasticity"], "homoscedasticity")
+
+        concerns, notes = [], []
+        if is_linear is False:
+            concerns.append("Non-linear relationship detected: add transformed or interaction features, "
+                            "or use a nonlinear model.")
+        if is_ols:
+            if is_homoscedastic is False:
+                concerns.append("Residuals are heteroscedastic, so the usual standard errors and p-values are "
+                                "unreliable. Consider heteroscedasticity-robust standard errors (e.g. HC3), "
+                                "transforming the target (e.g. log), or weighted least squares.")
+                notes.append("Heteroscedasticity doesn't by itself bias the coefficients, but other problems, "
+                             "such as omitted variables, can")
+            if is_collinear:
+                concerns.append("Multicollinearity detected: coefficients are unstable, so consider Ridge "
+                                "or dropping correlated features.")
+        else:
+            notes.append(REGULARISED_MODELS[algorithm])
+            if is_homoscedastic is False:
+                notes.append("Residuals are heteroscedastic, so the noisiest observations have too much influence: "
+                             "consider transforming the target (e.g. log) or passing sample_weight to fit()")
+                notes.append("The penalty biases coefficients by design, so don't read them as exact effects")
+
+        # OLS relies on all three checks; regularised models mainly need linearity
+        needed = {"Linearity": is_linear}
+        if is_ols:
+            needed.update(Homoscedasticity=is_homoscedastic, Multicollinearity=is_collinear)
+        skipped = [name for name, value in needed.items() if value is None]
+
+        conditions = []
+        excluded = self._non_numeric_features
+        if excluded:
+            conditions.append(f"The checks left out non-numeric columns {excluded}, so this verdict is "
+                              "conditional: encode them and check again.")
+        if skipped:
+            conditions.append(f"Not checked: {', '.join(skipped).lower()} (see the check notes and data "
+                              "quality summary), so suitability could not be fully assessed.")
+
+        if is_linear is False:
+            suitability = "low"
+        elif concerns or conditions:
+            suitability = "medium"
+        elif is_ols:
+            suitability = "high"
+            concerns.append("Linearity and homoscedasticity hold, with no severe multicollinearity.")
+        elif algorithm == "Ridge" and is_collinear:
+            suitability = "high"
+            concerns.append("The relationship looks linear and features are collinear, which is what Ridge is for.")
+        else:
+            suitability = "plausible"
+            concerns.append("The relationship looks linear, but no check shows that this penalty would help.")
+
+        return self._entry(algorithm, suitability, " ".join(concerns + conditions), notes,
+                           self._preprocessing(None if is_ols else self.results["scaling"]),
+                           unknown=bool(skipped) and not concerns)
+
+    def _assess_scale_sensitive(self, algorithm):
+        if algorithm == "SVR":
+            reason = "Kernels can model nonlinear patterns; no check here tests whether one fits this data."
+            notes = ["Tune C, epsilon and the kernel"]
+        else:
+            reason = ("Makes no assumption about the relationship's form; no check here tests whether "
+                      "near neighbours have similar targets.")
+            notes = ["Tune n_neighbors", "Loses accuracy with many irrelevant features"]
+        return self._entry(algorithm, "plausible", reason, notes, self._preprocessing(self.results["scaling"]))
+
+    def _assess_tree(self, algorithm):
+        tree_check = self.results["tree_suitability"]
+        notes = {
+            "RandomForestRegressor": ["Handles nonlinearity and correlated features",
+                                      "Cannot extrapolate beyond the training range"],
+            "GradientBoostingRegressor": ["Handles nonlinearity", "Needs hyperparameter tuning"],
+            "DecisionTreeRegressor": ["Easy to interpret"],
+        }[algorithm]
+        if not tree_check["tree_suitability"]:
+            suitability, reason = "medium", tree_check["notes"]
+        elif algorithm == "DecisionTreeRegressor":
+            suitability, reason = "medium", "Prone to overfitting; useful as a simple baseline."
+        else:
+            suitability = "plausible"
+            reason = ("Doesn't assume linearity or homoscedasticity, and nothing found rules it out; "
+                      "no check here tests how well it would predict.")
+        return self._entry(algorithm, suitability, reason, notes, self._preprocessing())
 
     def recommend_models(self):
         """
-        Recommend regression algorithms ordered by suitability based on assumption checks.
-        Returns a list of dicts with algorithm, suitability, reason, and notes.
+        Rank every regression algorithm by suitability, running any checks that haven't run yet.
+        Returns a list of dicts with algorithm, suitability, status, preprocessing, reason and notes.
         """
-        self.results["linearity"] = self.regression_overlay.check_linearity()
-        self.results["multicollinearity"] = self.regression_overlay.check_multicollinearity()
-        self.results["homoscedasticity"] = self.regression_overlay.check_heteroscedasticity()
-        self.results["scaling"] = self.overlay.check_scaling()
-        self.results["normality"] = self.regression_overlay.check_residual_normality()
-        self.results["tree_suitability"] = self.overlay.check_tree_suitability()
-        
-        # Extract check verdicts: True/False, or None when a check was skipped
-        is_linear = verdict(self.results.get("linearity"), "linearity")
-        has_multicollinearity = verdict(self.results.get("multicollinearity"), "has_multicollinearity")
-        is_homoscedastic = verdict(self.results.get("homoscedasticity"), "homoscedasticity")
-        scaling_needed = verdict(self.results.get("scaling"), "scaling_needed")
-        trees_suitable = verdict(self.results.get("tree_suitability"), "tree_suitability")
-
-        recommendations = []
-        
-        # RandomForestRegressor - robust ensemble
-        rf_suitability = "high" if trees_suitable else "medium"
-        rf_notes = ["No scaling required", "Handles nonlinearity well"]
-        if has_multicollinearity:
-            rf_notes.append("Robust to multicollinearity")
-        rf_reason = "Robust ensemble method handles nonlinearity and complex patterns." if trees_suitable else "Good general-purpose method but data characteristics may limit performance."
-        recommendations.append({
-            "algorithm": "RandomForestRegressor",
-            "suitability": rf_suitability,
-            "reason": rf_reason,
-            "notes": rf_notes
-        })
-        
-        # GradientBoostingRegressor - powerful ensemble
-        gb_suitability = "high" if trees_suitable else "medium"
-        gb_notes = ["No scaling required", "Strong predictive power", "Requires hyperparameter tuning"]
-        gb_reason = "Powerful ensemble with excellent generalization." if trees_suitable else "Effective but data characteristics may require careful tuning."
-        recommendations.append({
-            "algorithm": "GradientBoostingRegressor",
-            "suitability": gb_suitability,
-            "reason": gb_reason,
-            "notes": gb_notes
-        })
-        
-        # LinearRegression - best case scenario; skipped checks count as unknown, not violated
-        lr_checks = {"Linearity": is_linear, "Homoscedasticity": is_homoscedastic,
-                     "Multicollinearity": None if has_multicollinearity is None else not has_multicollinearity}
-        lr_all_hold = all(ok is True for ok in lr_checks.values())
-        lr_violated = any(ok is False for ok in lr_checks.values())
-        lr_suitability = "high" if lr_all_hold else "low" if lr_violated else "medium"
-        lr_notes = ["No scaling required (OLS predictions are unaffected by rescaling)"]
-        if has_multicollinearity:
-            lr_notes.append("High multicollinearity detected - model will be unstable")
-        if is_homoscedastic is False:
-            lr_notes.append("Heteroscedasticity detected")
-        if is_linear is False:
-            lr_notes.append("Nonlinearity detected")
-        lr_notes.extend(f"{name} check skipped" for name, ok in lr_checks.items() if ok is None)
-        if lr_all_hold:
-            lr_reason = "Ideal when linearity and homoscedasticity assumptions hold."
-        elif lr_violated:
-            lr_reason = "Assumptions violated; consider regularized or nonlinear alternatives."
-        else:
-            lr_reason = "Some assumption checks were skipped; suitability could not be fully assessed."
-        recommendations.append({
-            "algorithm": "LinearRegression",
-            "suitability": lr_suitability,
-            "reason": lr_reason,
-            "notes": lr_notes
-        })
-        
-        # Ridge - handles multicollinearity
-        ridge_suitability = "high" if has_multicollinearity else "medium"
-        ridge_notes = ["Requires scaling", "Handles multicollinearity via L2 regularization"]
-        ridge_reason = "Ridge regression controls multicollinearity through regularization." if has_multicollinearity else "Regularized linear model with good bias-variance tradeoff."
-        recommendations.append({
-            "algorithm": "Ridge",
-            "suitability": ridge_suitability,
-            "reason": ridge_reason,
-            "notes": ridge_notes
-        })
-        
-        # Lasso - feature selection
-        lasso_suitability = "medium"
-        lasso_notes = ["Requires scaling", "Performs feature selection via L1 regularization"]
-        if has_multicollinearity:
-            lasso_notes.append("Can select among correlated features")
-        recommendations.append({
-            "algorithm": "Lasso",
-            "suitability": lasso_suitability,
-            "reason": "L1 regularization enables automatic feature selection.",
-            "notes": lasso_notes
-        })
-        
-        # ElasticNet - combines Ridge and Lasso
-        elasticnet_notes = ["Requires scaling", "Combines L1 and L2 regularization"]
-        if has_multicollinearity:
-            elasticnet_notes.append("Good balance for correlated features")
-        recommendations.append({
-            "algorithm": "ElasticNet",
-            "suitability": "medium",
-            "reason": "Combines L1 and L2 regularization for balanced feature handling.",
-            "notes": elasticnet_notes
-        })
-        
-        # SVR - needs scaling
-        svr_suitability = "high" if scaling_needed is False else "medium"
-        svr_notes = ["Requires feature scaling (e.g. StandardScaler)", "Effective for nonlinear patterns"]
-        if is_linear is False:
-            svr_notes.append("RBF kernel handles nonlinearity well")
-        svr_reason = "Strong choice for nonlinear regression." if scaling_needed is False else "Kernel methods handle nonlinearity effectively with proper scaling."
-        recommendations.append({
-            "algorithm": "SVR",
-            "suitability": svr_suitability,
-            "reason": svr_reason,
-            "notes": svr_notes
-        })
-        
-        # KNeighborsRegressor - needs scaling
-        knn_suitability = "low" if scaling_needed else "medium"
-        knn_notes = ["Requires feature scaling", "Distance-based method", "Sensitive to feature scale differences"]
-        knn_reason = "Distance-based approach requires careful scaling." if scaling_needed else "Can be effective but requires proper scaling."
-        recommendations.append({
-            "algorithm": "KNeighborsRegressor",
-            "suitability": knn_suitability,
-            "reason": knn_reason,
-            "notes": knn_notes
-        })
-        
-        # DecisionTreeRegressor - simple baseline
-        dt_notes = ["No scaling required", "Interpretable results", "Prone to overfitting"]
-        recommendations.append({
-            "algorithm": "DecisionTreeRegressor",
-            "suitability": "medium",
-            "reason": "Simple baseline; consider ensemble methods for better performance.",
-            "notes": dt_notes
-        })
-        
-        return self._rank_recommendations(recommendations)
+        self._run_checks()
+        return self._rank_recommendations([
+            self._assess(a) for a in [*LINEAR_MODELS, *TREE_MODELS, *SCALE_SENSITIVE_MODELS]
+        ])
 
     def help_algorithms(self):
         print('RegressionAssumptionsChecker')
-        print('Checks linearity, multicolinearity, heteroscedasticity assumptions for the algorithms:')
-        print('LinearRegression, Ridge, Lasso, ElasticNet')
+        print('Checks linearity, multicollinearity, heteroscedasticity assumptions for the algorithms:')
+        print(', '.join(LINEAR_MODELS))
         print('Checks scaling for:')
-        print('SVR, KNeighborsRegressor')
+        print(', '.join(SCALE_SENSITIVE_MODELS))
         print('Checks tree-suitability for:')
-        print('DecisionTreeRegressor, RandomForestRegressor, GradientBoostingRegressor')
+        print(', '.join(TREE_MODELS))
         print("Use 'None' to run all checks and make recommendations")

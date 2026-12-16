@@ -18,15 +18,16 @@ class RegressionOverlay(MissingnessAwareOverlay):
     def _fit_ols(self):
         """Fit OLS on numeric predictors; OLS cannot take non-numeric columns.
 
-        Returns (None, note) when no non-constant numeric predictor remains.
+        Returns (model, note, excluded columns). The model is None when no non-constant numeric
+        predictor remains.
         """
         df_to_use = self.working_df
         X, excluded = split_numeric(df_to_use.drop(columns=[self.target]))
         note = f" Non-numeric columns excluded: {excluded}." if excluded else ""
         if (X.nunique() > 1).sum() == 0:
-            return None, " No non-constant numeric predictors, so the test cannot run." + note
+            return None, " No non-constant numeric predictors, so the test cannot run." + note, excluded
         model = sm.OLS(df_to_use[self.target], sm.add_constant(X)).fit()
-        return model, note
+        return model, note, excluded
 
     # =======================================
     # Individual checks
@@ -39,9 +40,10 @@ class RegressionOverlay(MissingnessAwareOverlay):
                 "notes": "Linearity test not performed due to excessive missing data."
             }
 
-        model, excluded_note = self._fit_ols()
+        model, excluded_note, excluded = self._fit_ols()
         if model is None:
-            return {"linearity": None, "p_value": None, "notes": "Linearity test skipped." + excluded_note}
+            return {"linearity": None, "p_value": None, "notes": "Linearity test skipped." + excluded_note,
+                    "excluded_columns": excluded}
         reset_test = linear_reset(model, power=2, use_f=True)
 
         return {
@@ -50,7 +52,8 @@ class RegressionOverlay(MissingnessAwareOverlay):
             "notes": (
                 "Linearity assumption holds." if reset_test.pvalue >= 0.05
                 else "Non-linearity detected."
-            ) + excluded_note
+            ) + excluded_note,
+            "excluded_columns": excluded
         }
 
     def check_residual_normality(self):
@@ -62,10 +65,10 @@ class RegressionOverlay(MissingnessAwareOverlay):
                 "data_used": "None"
             }
 
-        model, excluded_note = self._fit_ols()
+        model, excluded_note, excluded = self._fit_ols()
         if model is None:
             return {"normality": None, "p_value": None, "notes": "Residual normality test skipped." + excluded_note,
-                    "data_used": self.data_used}
+                    "data_used": self.data_used, "excluded_columns": excluded}
         stat, p_value = shapiro(model.resid)
 
         return {
@@ -75,7 +78,8 @@ class RegressionOverlay(MissingnessAwareOverlay):
                 "Residuals appear normal." if p_value >= 0.05
                 else "Residuals deviate from normality."
             ) + excluded_note,
-            "data_used": self.data_used
+            "data_used": self.data_used,
+            "excluded_columns": excluded
         }
 
     def check_multicollinearity(self, threshold=10):
@@ -92,16 +96,16 @@ class RegressionOverlay(MissingnessAwareOverlay):
                 "drop_set": None
             }
 
-        X, dropped_columns = split_numeric(self.working_df.drop(columns=[self.target]))  # VIF only for numeric predictors
-        if dropped_columns:
-            print(f"Note: Dropped non-numeric columns for VIF calculation: {dropped_columns}")
+        X, excluded = split_numeric(self.working_df.drop(columns=[self.target]))  # VIF only for numeric predictors
+        excluded_note = f" Non-numeric columns excluded: {excluded}." if excluded else ""
 
         if X.shape[1] < 2:
             return {
                 "has_multicollinearity": False,
                 "details": None,
-                "notes": f"Not enough predictors ({X.shape[1]}) — multicollinearity check not applicable.",
-                "recommendation": None
+                "notes": f"Not enough predictors ({X.shape[1]}) — multicollinearity check not applicable." + excluded_note,
+                "recommendation": None,
+                "excluded_columns": excluded
             }
 
         vif_data, drop_set = vif_drop_set(X, threshold)
@@ -125,9 +129,10 @@ class RegressionOverlay(MissingnessAwareOverlay):
             "notes": (
                 "Perfect or high multicollinearity detected" if drop_set
                 else "No severe multicollinearity."
-            ),
+            ) + excluded_note,
             "recommendation": " ".join(recommendation) if recommendation else "No action needed.",
-            "drop_set": drop_set
+            "drop_set": drop_set,
+            "excluded_columns": excluded
         }
 
     def check_heteroscedasticity(self):
@@ -139,9 +144,10 @@ class RegressionOverlay(MissingnessAwareOverlay):
                 "notes": "Heteroscedasticity test not performed due to excessive missing data."
             }
 
-        model, excluded_note = self._fit_ols()
+        model, excluded_note, excluded = self._fit_ols()
         if model is None:
-            return {"homoscedasticity": None, "p_value": None, "notes": "Heteroscedasticity test skipped." + excluded_note}
+            return {"homoscedasticity": None, "p_value": None, "notes": "Heteroscedasticity test skipped." + excluded_note,
+                    "excluded_columns": excluded}
         lm_stat, lm_pvalue, f_stat, f_pvalue = het_breuschpagan(model.resid, model.model.exog)
 
         return {
@@ -149,5 +155,6 @@ class RegressionOverlay(MissingnessAwareOverlay):
             "p_value": lm_pvalue,
             "notes": (
                 "Residuals are homoscedastic." if lm_pvalue >= 0.05 else "Residuals are heteroscedastic."
-            ) + excluded_note
+            ) + excluded_note,
+            "excluded_columns": excluded
         }

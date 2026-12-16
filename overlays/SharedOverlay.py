@@ -59,7 +59,8 @@ class SharedOverlay(MissingnessAwareOverlay):
                 "has_multicollinearity": False,
                 "details": None,
                 "notes": f"Fewer than two numeric predictors ({X.shape[1]}) — multicollinearity check not applicable." + excluded_note,
-                "recommendation": None
+                "recommendation": None,
+                "excluded_columns": excluded
             }
 
         vif_data, drop_set = vif_drop_set(X, threshold)
@@ -76,7 +77,8 @@ class SharedOverlay(MissingnessAwareOverlay):
                 else "No severe multicollinearity."
             ) + excluded_note,
             "recommendation": recommendation,
-            "drop_set": drop_set
+            "drop_set": drop_set,
+            "excluded_columns": excluded
         }
 
     def check_tree_suitability(self):

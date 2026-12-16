@@ -3,6 +3,8 @@ import json
 import numpy as np
 import pandas as pd
 
+from overlays._common import split_numeric
+
 NO_ALGORITHM_NOTE = (
     "ℹ️ No algorithm specified — running all checks and ranking candidate models. "
     "Pass algorithm='...' to check a specific model (see help_algorithms())."
@@ -11,14 +13,26 @@ NO_ALGORITHM_NOTE = (
 # Result keys holding a check's verdict: True/False, or None when the check was skipped
 VERDICT_KEYS = {
     "linearity", "homoscedasticity", "normality", "has_multicollinearity",
-    "scaling_needed", "tree_suitability", "separable", "is_imbalanced",
+    "scaling_needed", "tree_suitability", "projected_overlap", "is_imbalanced",
     # clustering
     "has_noise", "distances_concentrated", "has_cluster_tendency", "non_globular",
     "unequal_variance", "varying_density", "elongated", "has_tied_values",
 }
 
 
-SUITABILITY_ORDER = {"high": 3, "medium": 2, "low": 1, "unsuitable": 0}
+# Ratings, best first, and the status each gives when a single algorithm is checked:
+#   high        the algorithm's own assumptions were tested and hold
+#   plausible   nothing found rules it out, but no check supports it either
+#   medium      a concern was found, or a relevant check was skipped or only partial
+#   low         a core assumption is violated
+SUITABILITY_ORDER = {"high": 4, "plausible": 3, "medium": 2, "low": 1, "unsuitable": 0}
+STATUS = {
+    "high": "suitable",
+    "plausible": "plausible",
+    "medium": "conditionally_permissible",
+    "low": "conditionally_unsuitable",
+    "unsuitable": "unsuitable",
+}
 
 
 def _builtin_key(key):
@@ -70,6 +84,9 @@ def print_check_result(result):
 class BaseAssumptionsChecker:
     """Shared plumbing for the model-family checkers: missingness summary, ranking and reporting."""
 
+    RATINGS_NOTE = ("Ratings describe how well each model fits these checks, not predicted accuracy. "
+                    "Compare candidates by cross-validation.")
+
     def __init__(self, df, target=None, algorithm=None):
         # Overlays normalise missing-value tokens in place, so never touch the caller's frame
         self.df = df.copy()
@@ -77,6 +94,44 @@ class BaseAssumptionsChecker:
         self.algorithm = algorithm
         self.results = {}
         self.report = {}
+
+    def _run_checks(self, names=None):
+        """Run the named checks (all of CHECKS by default), skipping any that have already run."""
+        for name in names or self.CHECKS:
+            if name not in self.results:
+                self.results[name] = self._run_check(name)
+
+    @property
+    def _non_numeric_features(self):
+        """Predictors that the numeric checks leave out."""
+        return split_numeric(self.overlay.features)[1]
+
+    def _preprocessing(self, scaling_check=None):
+        """Steps the model needs before fitting. They're conditions of its rating, not weaknesses.
+
+        Pass the scaling check's result only for models that are sensitive to feature scale.
+        """
+        steps = []
+        if scaling_check is not None:
+            step = "Standardise features (e.g. StandardScaler)"
+            if verdict(scaling_check, "scaling_needed"):
+                step += f": their standard deviations differ by up to {scaling_check['std_ratio']:,.0f}×"
+            steps.append(step)
+        if self._non_numeric_features:
+            steps.append(f"Encode non-numeric columns: {self._non_numeric_features}")
+        return steps
+
+    @staticmethod
+    def _entry(algorithm, suitability, reason, notes, preprocessing, unknown=False):
+        """One algorithm's assessment. Set unknown if only a skipped check holds its rating back."""
+        return {
+            "algorithm": algorithm,
+            "suitability": suitability,
+            "status": "unknown" if unknown else STATUS[suitability],
+            "preprocessing": preprocessing,
+            "reason": reason,
+            "notes": notes,
+        }
 
     def _generate_missingness_analysis(self):
         """Generate a comprehensive missingness analysis with recommendations."""
@@ -139,7 +194,7 @@ class BaseAssumptionsChecker:
             return "Very high missingness: Consider data collection improvement, advanced imputation, or models specifically designed for sparse data."
 
     def _rank_recommendations(self, recommendations):
-        """Sort by suitability (high > medium > low > unsuitable) and store in the report."""
+        """Sort by suitability (high > plausible > medium > low > unsuitable) and store in the report."""
         recommendations.sort(key=lambda x: SUITABILITY_ORDER.get(x["suitability"], 0), reverse=True)
         self.report["recommendations"] = recommendations
         return recommendations
@@ -170,6 +225,8 @@ class BaseAssumptionsChecker:
         assumptions = self.report.get("assumptions", self.results)
 
         for key, result in assumptions.items():
+            if isinstance(result, list) and not result:
+                continue
             print(f"\n🧠 {key.replace('_', ' ').title()}")
             print("-" * 30)
 
@@ -184,8 +241,12 @@ class BaseAssumptionsChecker:
         if "recommendations" in self.report:
             print("\n⚠️ Model Recommendations (ordered by suitability)")
             print("-" * 30)
+            if self.RATINGS_NOTE:
+                print(self.RATINGS_NOTE)
             for rec in self.report["recommendations"]:
                 print(f"\n• {rec['algorithm']} [{rec['suitability'].upper()}]")
+                for step in rec.get("preprocessing", []):
+                    print(f"  First: {step}")
                 print(f"  Reason: {rec['reason']}")
                 if rec.get('notes'):
                     for note in rec['notes']:

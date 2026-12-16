@@ -14,8 +14,8 @@ def test_independent_features_do_not_penalise_logistic_regression(classification
     checker = ClassificationAssumptionsChecker(classification_df, "t")
     checker.check_assumptions()
     lr = _recommendation(checker, "LogisticRegression")
-    assert lr["suitability"] == "medium"
-    assert "High multicollinearity detected" not in lr["notes"]
+    assert lr["suitability"] == "plausible"
+    assert "Multicollinearity" not in lr["reason"]
 
 
 def test_separability_with_missing_rows_matches_complete_case(classification_df):
@@ -42,7 +42,7 @@ def test_collinear_features_flag_logistic_regression(classification_df, rng):
     checker = ClassificationAssumptionsChecker(df, "t")
     results = checker.check_assumptions()
     assert results["multicollinearity"]["has_multicollinearity"] is True
-    assert _recommendation(checker, "LogisticRegression")["suitability"] == "low"
+    assert _recommendation(checker, "LogisticRegression")["suitability"] == "medium"
 
 
 def test_skipped_multicollinearity_is_unknown_not_a_violation(classification_df):
@@ -53,7 +53,7 @@ def test_skipped_multicollinearity_is_unknown_not_a_violation(classification_df)
     assert results["multicollinearity"]["has_multicollinearity"] is None
     lr = _recommendation(checker, "LogisticRegression")
     assert lr["suitability"] == "medium"
-    assert "Multicollinearity check skipped" in lr["notes"]
+    assert "skipped" in lr["reason"]
 
 
 def test_no_algorithm_prints_note_and_recommends(classification_df, capsys):
@@ -66,7 +66,7 @@ def test_no_algorithm_prints_note_and_recommends(classification_df, capsys):
 def test_logistic_regression_runs_targeted_checks(classification_df):
     checker = ClassificationAssumptionsChecker(classification_df, "t", algorithm="LogisticRegression")
     results = checker.check_assumptions()
-    assert results["status"] == "suitable"
+    assert results["status"] == "plausible"
     assert results["scaling_issues"]["required_for_model"] is True
     assert {"multicollinearity", "separability", "redundancy"} <= results.keys()
     assert "recommendations" not in checker.report
@@ -80,7 +80,7 @@ def test_each_algorithm_reports_status_and_scaling(classification_df, algorithm,
     checker = ClassificationAssumptionsChecker(classification_df, "t", algorithm=algorithm)
     results = checker.check_assumptions()
     checker.report_assumptions()
-    assert results["status"] in {"suitable", "conditionally_permissible"}
+    assert results["status"] in {"plausible", "conditionally_permissible"}
     assert results["scaling_issues"]["required_for_model"] is required
     assert "Assumption Diagnostics Report" in capsys.readouterr().out
 
@@ -106,7 +106,7 @@ def test_skipped_separability_reports_complete_fraction(classification_df):
     df = classification_df.copy()
     df.loc[:119, "p"] = np.nan  # 60% of rows incomplete
     result = ClassificationOverlay(df, "t", suppress_missing_warnings=True).check_separability()
-    assert result["separable"] is None
+    assert result["projected_overlap"] is None
     assert "Only 40.0% of rows are complete" in result["notes"]
 
 
@@ -130,7 +130,7 @@ def test_separability_excludes_non_numeric_columns(classification_df, rng):
     df = classification_df.copy()
     df["colour"] = rng.choice(["red", "blue"], len(df))
     result = ClassificationOverlay(df, "t").check_separability()
-    assert result["separable"] is not None
+    assert result["projected_overlap"] is not None
     assert result["excluded_columns"] == ["colour"]
 
 
@@ -159,7 +159,7 @@ def test_single_class_target_skips_separability(classification_df):
     df = classification_df.copy()
     df["t"] = 1
     result = ClassificationOverlay(df, "t").check_separability()
-    assert result["separable"] is None
+    assert result["projected_overlap"] is None
     assert "1 class" in result["notes"]
 
 
@@ -193,3 +193,88 @@ def test_placeholder_does_not_turn_zip_codes_into_numbers(classification_df):
     results = checker.check_assumptions()
     assert checker.df["zip"].iloc[1] == "01001"
     assert results["separability"]["excluded_columns"] == ["zip"]
+
+
+CLASSIFIERS = ["LogisticRegression", "SVC", "KNeighborsClassifier", "DecisionTreeClassifier",
+               "RandomForestClassifier", "GradientBoostingClassifier"]
+
+
+def _ranking(df):
+    checker = ClassificationAssumptionsChecker(df, "t")
+    checker.check_assumptions()
+    return {r["algorithm"]: r for r in checker.report["recommendations"]}
+
+
+def _hidden_direction_df(n=500):
+    """Classes split cleanly on x9, which PCA's first two components leave out."""
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 2, n)
+    X = rng.normal(size=(n, 3)) @ rng.normal(size=(3, 9)) + 0.2 * rng.normal(size=(n, 9))
+    df = pd.DataFrame(X, columns=[f"x{i}" for i in range(9)])
+    df["x9"] = y * 4 + 0.5 * rng.normal(size=n)
+    df["t"] = y
+    return df
+
+
+def test_projected_overlap_is_not_evidence_against_a_linear_model():
+    from sklearn.linear_model import LogisticRegression
+    df = _hidden_direction_df()
+    assert LogisticRegression().fit(df.drop(columns="t"), df["t"]).score(df.drop(columns="t"), df["t"]) > 0.99
+    results = ClassificationAssumptionsChecker(df, "t", algorithm="LogisticRegression").check_assumptions()
+    separability = results["separability"]
+    assert separability["projected_overlap"] is True
+    assert "separable" not in separability
+    assert 0 < separability["variance_kept"] < 1
+    assert "underfit" not in results["reason"]
+    assert "all features" in separability["notes"]
+
+
+def test_projected_overlap_does_not_change_svc_rating(classification_df):
+    separated = classification_df.copy()
+    separated["p"] = separated["t"] * 50 + separated["p"]
+    separated["q"] = separated["t"] * 50 + separated["q"]
+    overlapping = _hidden_direction_df()
+    for df in (separated, overlapping):
+        assert _ranking(df)["SVC"]["suitability"] == "plausible"
+
+
+def test_untested_classifiers_are_plausible_not_high(classification_df):
+    assert all(r["suitability"] in {"plausible", "medium"} for r in _ranking(classification_df).values())
+
+
+def test_feature_scale_is_a_preprocessing_step_not_a_weakness(classification_df):
+    rescaled = classification_df.assign(q=classification_df["q"] * 1000)
+    before, after = _ranking(classification_df), _ranking(rescaled)
+    assert {a: r["suitability"] for a, r in before.items()} == {a: r["suitability"] for a, r in after.items()}
+    assert any("Standardise" in step for step in after["KNeighborsClassifier"]["preprocessing"])
+
+
+def test_small_dataset_lowers_tree_models(classification_df):
+    ranking = _ranking(classification_df.head(30))
+    assert ranking["RandomForestClassifier"]["suitability"] == "medium"
+
+
+def test_excluded_categorical_column_makes_logistic_verdict_conditional(classification_df, rng):
+    df = classification_df.copy()
+    df["colour"] = rng.choice(["red", "blue"], len(df))
+    results = ClassificationAssumptionsChecker(df, "t", algorithm="LogisticRegression").check_assumptions()
+    assert results["status"] == "conditionally_permissible"
+    assert "colour" in results["reason"]
+    assert results["multicollinearity"]["excluded_columns"] == ["colour"]
+
+
+def test_recommend_models_runs_checks_when_needed(classification_df, rng):
+    df = classification_df.copy()
+    df["p2"] = df["p"] * 2 + rng.normal(scale=0.01, size=len(df))
+    checker = ClassificationAssumptionsChecker(df, "t")
+    checker.recommend_models()
+    assert checker.results["multicollinearity"]["has_multicollinearity"] is True
+    assert "Multicollinearity" in _recommendation(checker, "LogisticRegression")["reason"]
+
+
+def test_single_algorithm_status_matches_the_ranking(classification_df):
+    ranking = _ranking(classification_df)
+    assert set(ranking) == set(CLASSIFIERS)
+    for algorithm, entry in ranking.items():
+        results = ClassificationAssumptionsChecker(classification_df, "t", algorithm=algorithm).check_assumptions()
+        assert (results["status"], results["reason"]) == (entry["status"], entry["reason"])

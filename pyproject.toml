@@ -9,7 +9,7 @@ description = "Check machine-learning model assumptions and data integrity befor
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Joe Bater" }]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 # Tested on pandas 2.2 and 3.1, statsmodels 0.14 and 0.15, numpy 1.26 and 2.x
 dependencies = [
     "matplotlib",
