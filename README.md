@@ -5,7 +5,7 @@ AssumptionsCheckers is a modular toolkit for checking whether your data suits th
 ## 🔍 What it does
 
 - ✅ **Regression diagnostics:** linearity (RESET test), homoscedasticity (Breusch–Pagan), multicollinearity (VIF with a suggested drop set), residual normality (Shapiro–Wilk), scaling, tree suitability
-- ✅ **Classification diagnostics:** class imbalance, multicollinearity, scaling, feature redundancy (correlation and mutual information), class separability (PCA or t-SNE projection)
+- ✅ **Classification diagnostics:** class imbalance, multicollinearity, scaling, feature redundancy (correlation and mutual information), projected class overlap (PCA or t-SNE, for exploration only)
 - ✅ **Clustering diagnostics (no target):** cluster shape (globular, ellipsoidal or non-convex), unequal cluster spread, elongation, density variation, noise and outliers, heavily repeated values, clustering tendency (Hopkins), distance concentration in high dimensions, scale disparity, duplicates, sample size and mixed data types
 - ✅ **Model recommendations:** name an algorithm to check its specific assumptions, or leave it out to run every check and get a ranked list of candidate models
 - ✅ **Data integrity checks:** missingness (with MCAR/MAR hints), whitespace and null-like tokens, constant and near-constant columns, high cardinality, duplicate rows, embedded delimited rows
@@ -38,6 +38,22 @@ Leave out `algorithm` to run every check and rank candidate models. Supported al
 | `RegressionAssumptionsChecker` | `LinearRegression`, `Ridge`, `Lasso`, `ElasticNet`, `SVR`, `KNeighborsRegressor`, `DecisionTreeRegressor`, `RandomForestRegressor`, `GradientBoostingRegressor` |
 | `ClassificationAssumptionsChecker` | `LogisticRegression`, `SVC`, `KNeighborsClassifier`, `DecisionTreeClassifier`, `RandomForestClassifier`, `GradientBoostingClassifier` |
 | `ClusteringAssumptionsChecker` | `KMeans`, `MiniBatchKMeans`, `AgglomerativeClustering`, `DBSCAN`, `OPTICS`, `HDBSCAN`, `GaussianMixture`, `SpectralClustering` |
+
+### What the ratings mean
+
+Ratings describe how well a model fits these checks, **not predicted accuracy**. The checks don't train or score the models, so compare the candidates by cross-validation.
+
+| Rating | Meaning | `status` when you name one algorithm |
+|---|---|---|
+| `high` | The model's own assumptions were tested and hold | `suitable` |
+| `plausible` | Nothing found rules it out, but no check supports it either | `plausible` |
+| `medium` | A concern was found, or a relevant check was skipped or only partial | `conditionally_permissible`, or `unknown` if checks were skipped |
+| `low` | A core assumption is violated | `conditionally_unsuitable` |
+| `unsuitable` | The data rules it out (clustering only) | `unsuitable` |
+
+Regression and classification results also list the `preprocessing` each model needs, such as standardising features or encoding text columns. A model isn't marked down for needing routine scaling. Linear models can't rate above `medium` while non-numeric columns are left out of the checks: encode them and check again. No classifier rates `high`, because no check tests a classifier's own assumptions. Clustering doesn't use `plausible`: its ratings come from testing the data's geometry.
+
+### Clustering
 
 The clustering checker covers scikit-learn algorithms only. Others exist, such as K-Medoids and K-Prototypes, which come from separate packages, but they are out of scope here.
 
@@ -91,6 +107,8 @@ AssumptionsCheckers/
 ```bash
 pytest
 ```
+
+GitHub Actions runs the suite on every pull request and on pushes to `main`.
 
 ## 📓 Notebook hygiene
 

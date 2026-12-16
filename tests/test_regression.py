@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -136,3 +137,117 @@ def test_zero_and_decimals_still_convert_to_numbers(regression_df):
     df["q"] = ["?", "0", "0.5", "-0.25"] * (len(df) // 4)
     checker = RegressionAssumptionsChecker(df, "t")
     assert pd.api.types.is_float_dtype(checker.df["q"])
+
+
+REGRESSORS = ["LinearRegression", "Ridge", "Lasso", "ElasticNet", "SVR", "KNeighborsRegressor",
+              "DecisionTreeRegressor", "RandomForestRegressor", "GradientBoostingRegressor"]
+
+
+def _ranking(df):
+    checker = RegressionAssumptionsChecker(df, "t")
+    checker.check_assumptions()
+    return {r["algorithm"]: r for r in checker.report["recommendations"]}
+
+
+def _single(df, algorithm):
+    return RegressionAssumptionsChecker(df, "t", algorithm=algorithm).check_assumptions()
+
+
+def _linear_df(seed=0, n=500):
+    rng = np.random.default_rng(seed)
+    df = pd.DataFrame({"p": rng.normal(size=n), "q": rng.normal(size=n)})
+    df["t"] = df["p"] + df["q"] + rng.normal(size=n)
+    return df
+
+
+def _curved_df(n=500):
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"p": rng.uniform(-2, 2, n), "q": rng.normal(size=n)})
+    df["t"] = df["p"] ** 2 + rng.normal(size=n) * 2
+    return df
+
+
+def test_feature_scale_is_a_preprocessing_step_not_a_weakness():
+    df = _linear_df()
+    rescaled = df.assign(q=df["q"] * 1000)
+    before, after = _ranking(df), _ranking(rescaled)
+    assert {a: r["suitability"] for a, r in before.items()} == {a: r["suitability"] for a, r in after.items()}
+    for algorithm in ("KNeighborsRegressor", "SVR", "Ridge"):
+        assert any("Standardise" in step for step in after[algorithm]["preprocessing"])
+    assert after["LinearRegression"]["preprocessing"] == []
+
+
+def test_untested_models_are_plausible_not_high():
+    rng = np.random.default_rng(0)
+    noise = pd.DataFrame(rng.normal(size=(500, 3)), columns=["p", "q", "t"])  # nothing to predict
+    ranking = _ranking(noise)
+    for algorithm in ("RandomForestRegressor", "GradientBoostingRegressor", "SVR", "KNeighborsRegressor"):
+        assert ranking[algorithm]["suitability"] == "plausible"
+
+
+def test_report_says_ratings_are_not_predicted_accuracy(capsys):
+    checker = RegressionAssumptionsChecker(_linear_df(), "t")
+    checker.check_assumptions()
+    checker.report_assumptions()
+    assert "not predicted accuracy" in capsys.readouterr().out
+
+
+def test_linear_model_is_high_when_its_assumptions_hold():
+    assert _ranking(_linear_df())["LinearRegression"]["suitability"] == "high"
+
+
+def test_excluded_categorical_column_makes_linear_verdict_conditional():
+    df = _linear_df()
+    df["cat"] = np.random.default_rng(1).choice(["u", "v", "w"], len(df))
+    results = _single(df, "LinearRegression")
+    assert results["status"] == "conditionally_permissible"
+    assert "cat" in results["reason"]
+    assert results["linearity"]["excluded_columns"] == ["cat"]
+    assert any("cat" in step for step in results["preprocessing"])
+    ranking = _ranking(df)
+    for algorithm in ("LinearRegression", "Ridge", "Lasso", "ElasticNet"):
+        assert ranking[algorithm]["suitability"] == "medium"
+    # Trees were not judged on the OLS checks, but scikit-learn still needs the column encoded
+    assert ranking["RandomForestRegressor"]["suitability"] == "plausible"
+    assert any("cat" in step for step in ranking["RandomForestRegressor"]["preprocessing"])
+
+
+@pytest.mark.parametrize("algorithm", ["LinearRegression", "Ridge", "Lasso", "ElasticNet"])
+def test_nonlinear_data_is_not_suitable_for_linear_models(algorithm):
+    results = _single(_curved_df(), algorithm)
+    assert results["status"] == "conditionally_unsuitable"
+    assert "Non-linear" in results["reason"]
+
+
+def test_collinearity_does_not_rescue_ridge_on_nonlinear_data():
+    df = _curved_df()
+    df["p2"] = df["p"] + np.random.default_rng(1).normal(scale=0.01, size=len(df))
+    assert _ranking(df)["Ridge"]["suitability"] == "low"
+
+
+def test_ridge_is_high_for_linear_collinear_data():
+    df = _linear_df()
+    df["p2"] = df["p"] + np.random.default_rng(1).normal(scale=0.01, size=len(df))
+    ranking = _ranking(df)
+    assert ranking["Ridge"]["suitability"] == "high"
+    assert ranking["LinearRegression"]["suitability"] == "medium"
+
+
+@pytest.mark.parametrize("algorithm", ["LinearRegression", "Ridge", "Lasso", "ElasticNet"])
+def test_heteroscedasticity_text_does_not_claim_unbiased_estimates(regression_df, rng, algorithm):
+    df = regression_df.copy()
+    df["t"] = df["p"] + rng.normal(size=len(df)) * (0.1 + df["q"] - df["q"].min())
+    results = _single(df, algorithm)
+    text = " ".join([results["reason"], *results["advice"]])
+    assert "heteroscedastic" in text
+    assert "unbiased" not in text
+    assert ("robust standard errors" in text) is (algorithm == "LinearRegression")
+
+
+@pytest.mark.parametrize("make", [_linear_df, _curved_df])
+def test_single_algorithm_status_matches_the_ranking(make):
+    ranking = _ranking(make())
+    assert set(ranking) == set(REGRESSORS)
+    for algorithm, entry in ranking.items():
+        results = _single(make(), algorithm)
+        assert (results["status"], results["reason"]) == (entry["status"], entry["reason"])

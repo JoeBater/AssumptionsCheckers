@@ -1,6 +1,6 @@
 from overlays.ClusteringOverlay import ClusteringOverlay
 from overlays.SharedOverlay import SharedOverlay
-from assumptions._common import NO_ALGORITHM_NOTE, BaseAssumptionsChecker, verdict
+from assumptions._common import NO_ALGORITHM_NOTE, STATUS, BaseAssumptionsChecker, verdict
 
 ALGORITHMS = [
     "KMeans", "MiniBatchKMeans", "AgglomerativeClustering", "DBSCAN", "OPTICS",
@@ -163,12 +163,6 @@ RULES = [
 ]
 
 SUITABILITY_LEVELS = ["high", "medium", "low"]
-STATUS = {
-    "high": "suitable",
-    "medium": "conditionally_permissible",
-    "low": "conditionally_unsuitable",
-    "unsuitable": "unsuitable",
-}
 
 
 class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
@@ -177,6 +171,8 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
     There is no target: every column is treated as a feature. Pass ``algorithm`` to assess one
     algorithm, or leave it out to run every check and rank all supported algorithms.
     """
+
+    RATINGS_NOTE = None  # there is no target to cross-validate against; the caveats cover validation
 
     def __init__(self, df, algorithm=None, max_samples=2000, random_state=0):
         super().__init__(df, target=None, algorithm=self._canonical(algorithm))
