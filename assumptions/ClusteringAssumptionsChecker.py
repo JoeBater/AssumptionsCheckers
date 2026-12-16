@@ -4,14 +4,14 @@ from assumptions._common import NO_ALGORITHM_NOTE, BaseAssumptionsChecker, verdi
 
 ALGORITHMS = [
     "KMeans", "MiniBatchKMeans", "AgglomerativeClustering", "DBSCAN", "OPTICS",
-    "GaussianMixture", "SpectralClustering",
+    "HDBSCAN", "GaussianMixture", "SpectralClustering",
 ]
 ALIASES = {
     "kmeans": "KMeans", "k-means": "KMeans",
     "minibatchkmeans": "MiniBatchKMeans",
     "agglomerative": "AgglomerativeClustering", "agglomerativeclustering": "AgglomerativeClustering",
     "hierarchical": "AgglomerativeClustering",
-    "dbscan": "DBSCAN", "optics": "OPTICS",
+    "dbscan": "DBSCAN", "optics": "OPTICS", "hdbscan": "HDBSCAN",
     "gmm": "GaussianMixture", "gaussianmixture": "GaussianMixture",
     "spectral": "SpectralClustering", "spectralclustering": "SpectralClustering",
 }
@@ -26,6 +26,7 @@ BASELINE = {
     "AgglomerativeClustering": "Builds a cluster hierarchy; the linkage choice sets which shapes it finds.",
     "DBSCAN": "Density-based: finds arbitrarily shaped clusters and labels noise.",
     "OPTICS": "Density-based like DBSCAN, but copes with clusters of different densities.",
+    "HDBSCAN": "Hierarchical DBSCAN: finds clusters of any shape and density without an eps, and labels noise.",
     "GaussianMixture": "Models clusters as ellipsoids of any orientation and size, with soft membership.",
     "SpectralClustering": "Graph-based: recovers connected but non-convex clusters.",
 }
@@ -36,12 +37,16 @@ PROPERTIES = {
     "MiniBatchKMeans": ["Needs n_clusters{k_hint}"],
     "AgglomerativeClustering": ["Needs n_clusters{k_hint}, or a distance_threshold to cut the dendrogram"],
     "DBSCAN": ["No n_clusters needed; tune eps from a k-distance plot with min_samples ≈ {min_samples}"],
-    "OPTICS": ["No n_clusters or eps needed; set min_samples ≈ {min_samples}"],
+    "OPTICS": ["No n_clusters or eps needed, but the defaults split clusters into many fragments: start with "
+               "min_samples ≈ {optics_min_samples} and min_cluster_size=0.1 (the smallest share of rows that "
+               "counts as a cluster), and raise min_samples if clusters still fragment"],
+    "HDBSCAN": ["No n_clusters or eps needed; set min_cluster_size to the smallest group worth finding"],
     "GaussianMixture": ["Needs n_components{k_hint}", "Gives probabilistic (soft) membership via predict_proba"],
     "SpectralClustering": ["Needs n_clusters{k_hint}"],
 }
 
 KMEANS_FAMILY = ("KMeans", "MiniBatchKMeans")
+DENSITY_BASED = ("DBSCAN", "OPTICS", "HDBSCAN")
 
 # (name, condition on the facts, {algorithm: (effect, note)}). Notes may use {fact} placeholders.
 RULES = [
@@ -49,8 +54,7 @@ RULES = [
         **{a: (FAIL, "Clusters are non-convex or not blob-shaped; K-Means only draws convex, roughly spherical clusters and cuts across them") for a in KMEANS_FAMILY},
         "GaussianMixture": (FAIL, "Clusters are non-convex or not blob-shaped; each Gaussian is an ellipsoid, so a mixture doesn't reproduce them"),
         "AgglomerativeClustering": (WARN, "Clusters are non-convex: use linkage='single' (ward, average and complete favour compact clusters), though single linkage chains through noise"),
-        "DBSCAN": (GOOD, "Recovers the non-convex clusters found in the data"),
-        "OPTICS": (GOOD, "Recovers the non-convex clusters found in the data"),
+        **{a: (GOOD, "Recovers the non-convex clusters found in the data") for a in DENSITY_BASED},
         "SpectralClustering": (GOOD, "A nearest-neighbour affinity recovers the non-convex clusters found in the data"),
     }),
     ("ellipsoidal", lambda f: f["shape"] == "ellipsoidal", {
@@ -84,8 +88,7 @@ RULES = [
         for a in (*KMEANS_FAMILY, "GaussianMixture")
     }),
     ("overlapping", lambda f: f["overlapping"], {
-        "DBSCAN": (WARN, "Clusters overlap or touch, so density-based methods tend to merge them into one"),
-        "OPTICS": (WARN, "Clusters overlap or touch, so density-based methods tend to merge them into one"),
+        **{a: (WARN, "Clusters overlap or touch, so density-based methods tend to merge them or label much of the data as noise") for a in DENSITY_BASED},
         "GaussianMixture": (GOOD, "Soft membership handles overlapping clusters"),
     }),
     ("unequal_variance", lambda f: f["unequal_variance"], {
@@ -96,6 +99,7 @@ RULES = [
     ("varying_density", lambda f: f["varying_density"], {
         "DBSCAN": (WARN, "Cluster densities differ ({spacing_ratio}× neighbour spacing); a single eps merges dense clusters or discards sparse ones as noise. OPTICS or HDBSCAN cope better"),
         "OPTICS": (GOOD, "Handles clusters of different densities"),
+        "HDBSCAN": (GOOD, "Handles clusters of different densities"),
         "SpectralClustering": (WARN, "Cluster densities differ ({spacing_ratio}× neighbour spacing); a single RBF bandwidth fits them poorly, so try affinity='nearest_neighbors'"),
         "AgglomerativeClustering": (WARN, "Cluster densities differ ({spacing_ratio}× neighbour spacing); single linkage chains through the sparse clusters"),
         "GaussianMixture": (GOOD, "Components of different size and weight model density differences"),
@@ -105,8 +109,7 @@ RULES = [
         "GaussianMixture": (WARN, "{outlier_pct} of points are outliers, which inflate component covariances. Remove them first"),
         "AgglomerativeClustering": (WARN, "{outlier_pct} of points are outliers, which form singleton clusters or chain clusters together"),
         "SpectralClustering": (WARN, "{outlier_pct} of points are outliers, which distort the affinity graph"),
-        "DBSCAN": (GOOD, "Labels the {outlier_pct} outliers as noise (-1)"),
-        "OPTICS": (GOOD, "Labels the {outlier_pct} outliers as noise (-1)"),
+        **{a: (GOOD, "Labels the {outlier_pct} outliers as noise (-1)") for a in DENSITY_BASED},
     }),
     ("no_tendency", lambda f: f["tendency"] == "none", {
         a: (CAP, "Data shows no sign of separate clusters (see the clustering tendency check); any clusters found are likely arbitrary") for a in ALGORITHMS
@@ -126,6 +129,7 @@ RULES = [
         "SpectralClustering": (FAIL, "{n_samples} rows: the affinity matrix will not fit in memory"),
         "OPTICS": (WARN, "{n_samples} rows: OPTICS will be very slow; consider HDBSCAN"),
         "DBSCAN": (WARN, "{n_samples} rows: memory grows with neighbourhood size, so keep eps small"),
+        "HDBSCAN": (WARN, "{n_samples} rows: run time grows roughly with the square of the row count; fit on a sample if it's too slow"),
         "GaussianMixture": (WARN, "{n_samples} rows: EM is slow; fit on a sample"),
         "KMeans": (NOTE, "MiniBatchKMeans is much faster at {n_samples} rows"),
         "MiniBatchKMeans": (GOOD, "Scales well to {n_samples} rows"),
@@ -138,16 +142,14 @@ RULES = [
         "GaussianMixture": (WARN, "Non-numeric columns present: Gaussian components assume continuous features"),
         "SpectralClustering": (WARN, "Non-numeric columns present: build a precomputed affinity (e.g. from Gower distances)"),
         **{a: (WARN, "Non-numeric columns present: use metric='precomputed' with Gower distances")
-           for a in ("AgglomerativeClustering", "DBSCAN", "OPTICS")},
+           for a in ("AgglomerativeClustering", *DENSITY_BASED)},
     }),
     ("duplicates", lambda f: f["has_duplicates"], {
-        "DBSCAN": (NOTE, "Duplicate rows inflate density and can create spurious core points"),
-        "OPTICS": (NOTE, "Duplicate rows inflate density and can create spurious core points"),
+        **{a: (NOTE, "Duplicate rows inflate density and can create spurious core points") for a in DENSITY_BASED},
         "AgglomerativeClustering": (NOTE, "Duplicate rows create zero-distance ties in the hierarchy"),
     }),
     ("tied", lambda f: f["has_tied_values"], {
-        "DBSCAN": (NOTE, "Repeated values in {tied_list} stack points into dense slices that can become spurious clusters"),
-        "OPTICS": (NOTE, "Repeated values in {tied_list} stack points into dense slices that can become spurious clusters"),
+        **{a: (NOTE, "Repeated values in {tied_list} stack points into dense slices that can become spurious clusters") for a in DENSITY_BASED},
         "AgglomerativeClustering": (NOTE, "Repeated values in {tied_list} create many tied distances, so merge order is partly arbitrary"),
     }),
     ("scaling", lambda f: f["scaling_needed"], {
@@ -155,7 +157,8 @@ RULES = [
         for a in ALGORITHMS
     }),
     ("missing", lambda f: f["has_missing"], {
-        a: (NOTE, "Does not accept missing values; impute or drop incomplete rows") for a in ALGORITHMS
+        **{a: (NOTE, "Does not accept missing values; impute or drop incomplete rows") for a in ALGORITHMS},
+        "HDBSCAN": (NOTE, "Rows with missing values are left out and given the label -3; impute them if they need a cluster"),
     }),
 ]
 
@@ -237,6 +240,8 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
             "very_large_n": r["sample_size"]["very_large_n"],
             # Twice the dimensions is the usual starting point, capped at 5% of rows for wide data
             "min_samples": max(4, min(2 * (r["sample_size"]["n_features"] or 2), n // 20)),
+            # OPTICS reads clusters off the reachability plot, which is too jagged below about 20
+            "optics_min_samples": max(4, min(max(20, 2 * r["sample_size"]["n_features"]), n // 20)),
             "mixed_types": r["feature_types"]["mixed_types"],
             "no_numeric": not r["feature_types"]["numeric_features"],
             "has_duplicates": r["duplicates"]["has_duplicates"],
@@ -270,6 +275,7 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
         hints = {
             "k_hint": f" (the data suggests about {k})" if k and k >= 2 else "",
             "min_samples": facts["min_samples"],
+            "optics_min_samples": facts["optics_min_samples"],
         }
         order = {FAIL: 0, CAP: 1, WARN: 2, GOOD: 3, NOTE: 4}
         notes = [note for _, note in sorted(effects, key=lambda e: order[e[0]])]

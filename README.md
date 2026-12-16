@@ -37,7 +37,9 @@ Leave out `algorithm` to run every check and rank candidate models. Supported al
 |---|---|
 | `RegressionAssumptionsChecker` | `LinearRegression`, `Ridge`, `Lasso`, `ElasticNet`, `SVR`, `KNeighborsRegressor`, `DecisionTreeRegressor`, `RandomForestRegressor`, `GradientBoostingRegressor` |
 | `ClassificationAssumptionsChecker` | `LogisticRegression`, `SVC`, `KNeighborsClassifier`, `DecisionTreeClassifier`, `RandomForestClassifier`, `GradientBoostingClassifier` |
-| `ClusteringAssumptionsChecker` | `KMeans`, `MiniBatchKMeans`, `AgglomerativeClustering`, `DBSCAN`, `OPTICS`, `GaussianMixture`, `SpectralClustering` |
+| `ClusteringAssumptionsChecker` | `KMeans`, `MiniBatchKMeans`, `AgglomerativeClustering`, `DBSCAN`, `OPTICS`, `HDBSCAN`, `GaussianMixture`, `SpectralClustering` |
+
+The clustering checker covers scikit-learn algorithms only. Others exist, such as K-Medoids and K-Prototypes, which come from separate packages, but they are out of scope here.
 
 For clustering there is no target, so every column is treated as a feature:
 
@@ -106,8 +108,7 @@ nbstripout --install --keep-output --extra-keys "metadata.kernelspec metadata.la
 - [ ] Distributional diagnostics: skewness, outlier and drift checks (`overlays/DistributionalDiagnosticsOverlay.py`)
 - [ ] Column confidence and trust scoring (`overlays/ConfidenceTrustOverlay.py`)
 - [ ] Text data assumptions (`assumptions/TextAssumptionsChecker.py`)
-- [x] Clustering diagnostics: KMeans, MiniBatchKMeans, Agglomerative, DBSCAN, OPTICS, GMM, Spectral
-- [ ] More clustering algorithms: HDBSCAN, K-Medoids
+- [x] Clustering diagnostics: KMeans, MiniBatchKMeans, Agglomerative, DBSCAN, OPTICS, HDBSCAN, GMM, Spectral
 - [ ] Time-series support
 - [ ] Interactive dashboard (streamlit or gradio)
 
