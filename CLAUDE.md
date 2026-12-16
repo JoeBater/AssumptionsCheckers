@@ -42,7 +42,8 @@ The regression, classification and clustering checkers extend `BaseAssumptionsCh
 - **New verdict keys go in `VERDICT_KEYS`** (`assumptions/_common.py`), or reports silently omit a skipped check instead of printing `skipped`.
 - **Some verdict keys mean "good" when True and others mean "bad"** (`homoscedasticity` vs `has_multicollinearity`), so check the polarity before using one.
 - **Never modify the caller's DataFrame.** Checkers copy it, and overlays then clean that copy in place.
-- **Overlay construction order matters.** `RegressionOverlay` and `ClassificationOverlay` replace missing-value tokens (`"?"`, `"-999"` and so on) with NaN in the shared copy, so they must be built before `SharedOverlay`.
+- **Overlay construction order matters.** `RegressionOverlay`, `ClassificationOverlay` and `ClusteringOverlay` replace missing-value tokens (`"?"`, `"-999"` and so on) with NaN in the shared copy, so they must be built before `SharedOverlay`. Text columns with leading zeros (ZIP codes) stay text.
+- **Nullable dtypes are normalised once**, in `MissingnessAwareOverlay.__init__`: `Int64`/`Float64` columns become plain numpy ones, because numpy, statsmodels and scikit-learn reject them. Individual checks don't need to handle them.
 - **Missing data:** overlays extending `MissingnessAwareOverlay` (`overlays/_common.py`) use `working_df` (complete rows only) and skip via `too_much_missing()` above `missingness_threshold`. Checkers pass `suppress_missing_warnings=True` because they report missingness once, centrally.
 - **Use `overlay.features`** for the predictors. It handles `target=None`, which is how clustering works.
 - **Use the helpers in `overlays/_common.py`** for dtype and VIF work: `is_text` (pandas 2 object and pandas 3 `str` columns), `split_numeric` (treats booleans as non-numeric) and `vif_drop_set` (adds the intercept that VIF needs).

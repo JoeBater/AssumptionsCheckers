@@ -16,13 +16,14 @@ from functools import cached_property
 
 import numpy as np
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial.distance import pdist
 from sklearn.cluster import KMeans
 from sklearn.metrics import adjusted_rand_score
 from sklearn.mixture import GaussianMixture
 from sklearn.neighbors import LocalOutlierFactor, NearestNeighbors, kneighbors_graph
 from sklearn.preprocessing import StandardScaler
 
-from ._common import MissingnessAwareOverlay, split_numeric
+from ._common import DEFAULT_MISSING_TOKENS, MissingnessAwareOverlay, split_numeric
 
 MIN_ROWS = 30                 # below this the geometric checks are skipped
 NEIGHBOURS = 10               # k for the k-NN graph and neighbour spacing
@@ -55,7 +56,7 @@ class ClusteringOverlay(MissingnessAwareOverlay):
             df, None,
             missingness_threshold=missingness_threshold,
             suppress_missing_warnings=suppress_missing_warnings,
-            missing_tokens=missing_tokens,
+            missing_tokens=missing_tokens or DEFAULT_MISSING_TOKENS,
         )
         self.max_samples = max_samples
         self.max_k = max_k
@@ -83,10 +84,12 @@ class ClusteringOverlay(MissingnessAwareOverlay):
 
     @cached_property
     def _lof_scores(self):
-        X = self._scaled
+        # Score unique rows: stacks of identical points have zero-distance neighbours and so near-
+        # infinite density, which would make ordinary points next to them look like outliers
+        X, row_of = np.unique(self._scaled, axis=0, return_inverse=True)
         lof = LocalOutlierFactor(n_neighbors=min(LOF_NEIGHBOURS, len(X) - 1))
         lof.fit(X)
-        return -lof.negative_outlier_factor_
+        return -lof.negative_outlier_factor_[row_of.ravel()]
 
     @cached_property
     def _inliers(self):
@@ -260,8 +263,7 @@ class ClusteringOverlay(MissingnessAwareOverlay):
         X = self._scaled
         if len(X) > 500:
             X = X[np.random.default_rng(self.random_state).choice(len(X), 500, replace=False)]
-        diffs = X[:, None, :] - X[None, :, :]
-        distances = np.sqrt((diffs ** 2).sum(-1))[np.triu_indices(len(X), 1)]
+        distances = pdist(X)
         cv = float(distances.std() / distances.mean())
         d = X.shape[1]
         concentrated = cv < DISTANCE_CV
@@ -298,14 +300,28 @@ class ClusteringOverlay(MissingnessAwareOverlay):
         return float(np.mean(scores))
 
     def check_clustering_tendency(self):
-        """Hopkins statistic: ~0.5 for uniformly spread data, towards 1 for clustered data."""
+        """Judge whether there is anything to cluster, from the Hopkins statistic and the mixture.
+
+        Hopkins only measures departure from a uniform box, so a single Gaussian blob passes it.
+        Data also counts as having no tendency if one Gaussian and at most one dense region explain it.
+        """
         skipped = self._skip("has_cluster_tendency", "clustering tendency check")
         if skipped:
             return skipped
         hopkins = self._hopkins
         strength = "strong" if hopkins >= HOPKINS_STRONG else "weak" if hopkins >= HOPKINS_WEAK else "none"
+        if strength != "none" and self._gmm.n_components == 1 and self._shape["n_dense_regions"] < 2:
+            return {
+                "has_cluster_tendency": False,
+                "hopkins": round(hopkins, 3),
+                "strength": "none",
+                "notes": (f"The data isn't uniformly spread (Hopkins statistic {hopkins:.2f}), but it is "
+                          "indistinguishable from a single population: one Gaussian fits best and there "
+                          "are no separate dense regions. Any algorithm will return clusters, but they "
+                          "would be arbitrary slices."),
+            }
         notes = {
-            "strong": f"Hopkins statistic {hopkins:.2f}: the data has clear cluster structure.",
+            "strong": f"Hopkins statistic {hopkins:.2f}: the data is far from uniformly spread, as clustered data is.",
             "weak": (f"Hopkins statistic {hopkins:.2f}: only weak cluster structure; "
                      "clusters found may be arbitrary splits of one population."),
             "none": (f"Hopkins statistic {hopkins:.2f}: the data looks uniformly spread; "
@@ -474,6 +490,10 @@ class ClusteringOverlay(MissingnessAwareOverlay):
             return {"varying_density": False, "spacing_ratio": 1.0,
                     "notes": "Only one cluster found — density variation not applicable."}
         medians = [np.median(g) for g in groups]
+        if min(medians) == 0:
+            return {"varying_density": None,
+                    "notes": "A cluster consists mostly of identical points, so its density can't be measured "
+                             "— density variation check skipped."}
         ratio = float(max(medians) / min(medians))
         varying = ratio > SPACING_RATIO
         return {

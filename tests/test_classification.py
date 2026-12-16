@@ -171,3 +171,25 @@ def test_export_json_keeps_native_types(classification_df):
     assert exported["class_imbalance"]["is_imbalanced"] is False
     assert exported["tree_suitability"]["tree_suitability"] is True
     assert set(exported["class_imbalance"]["class_counts"]) == {"0", "1"}
+
+
+@pytest.mark.parametrize("with_missing", [False, True])
+def test_nullable_dtypes_match_numpy_dtypes(classification_df, with_missing):
+    df = classification_df.copy()
+    df["n"] = range(len(df))
+    if with_missing:
+        df.loc[:9, "p"] = np.nan
+    expected = ClassificationAssumptionsChecker(df, "t").check_assumptions()
+    results = ClassificationAssumptionsChecker(df.convert_dtypes(), "t").check_assumptions()
+    assert results["separability"]["overlap_score"] == expected["separability"]["overlap_score"]
+    assert results["class_imbalance"]["class_counts"] == expected["class_imbalance"]["class_counts"]
+
+
+def test_placeholder_does_not_turn_zip_codes_into_numbers(classification_df):
+    df = classification_df.copy()
+    df["zip"] = [f"0{1000 + i % 90}" for i in range(len(df))]
+    df.loc[0, "zip"] = "?"
+    checker = ClassificationAssumptionsChecker(df, "t")
+    results = checker.check_assumptions()
+    assert checker.df["zip"].iloc[1] == "01001"
+    assert results["separability"]["excluded_columns"] == ["zip"]

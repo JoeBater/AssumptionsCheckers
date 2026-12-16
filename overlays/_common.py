@@ -29,6 +29,26 @@ def missing_token_mask(series, tokens):
     return mask
 
 
+def has_leading_zeros(series):
+    """True if any value is a code like "01234", whose zeros are lost if it's read as a number."""
+    return bool(series.dropna().astype(str).str.match(r"\s*[+-]?0\d").any())
+
+
+def nullable_to_numpy(series):
+    """Convert a pandas nullable numeric column (Int64, Float64) to its numpy equivalent.
+
+    Its values otherwise reach numpy, statsmodels and scikit-learn as objects, which they reject.
+    Other columns, including nullable booleans, are returned unchanged.
+    """
+    dtype = series.dtype
+    if (isinstance(dtype, np.dtype) or not hasattr(dtype, "numpy_dtype")
+            or not pd.api.types.is_numeric_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)):
+        return series
+    if series.isna().any():  # numpy integers can't hold NaN
+        return pd.Series(series.to_numpy(dtype=float, na_value=np.nan), index=series.index, name=series.name)
+    return series.astype(dtype.numpy_dtype)
+
+
 class MissingnessAwareOverlay:
     """Base for overlays whose checks run on the complete-case subset of the data."""
 
@@ -43,6 +63,13 @@ class MissingnessAwareOverlay:
         # Replace placeholder tokens (e.g. "?") with NaN; the checkers pass in their own copy
         if missing_tokens:
             self._replace_missing_tokens(missing_tokens)
+
+        # After token replacement, because pd.to_numeric returns nullable dtypes for string columns
+        for col in self.df.columns:
+            series = self.df[col]
+            converted = nullable_to_numpy(series)
+            if converted is not series:
+                self.df[col] = converted
 
         self.cell_missing_frac = self.df.isnull().mean().mean()  # proportion of cells
         self.df_no_missing = self.df.dropna()
@@ -63,7 +90,7 @@ class MissingnessAwareOverlay:
             if not is_token.any():
                 continue
             cleaned = self.df[col].mask(is_token)
-            if is_text(cleaned):
+            if is_text(cleaned) and not has_leading_zeros(cleaned):
                 # A numeric column read as text because of placeholders: restore its numeric dtype
                 try:
                     cleaned = pd.to_numeric(cleaned)

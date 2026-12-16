@@ -238,3 +238,119 @@ def test_report_exports_to_json():
     checker, _ = _run(_blobs())
     report = json.loads(checker.export_report("json"))
     assert {"assumptions", "recommendations", "caveats"} <= report.keys()
+
+
+def _single_population(d=2):
+    return _frame(np.random.default_rng(0).normal(size=(500, d)))
+
+
+def _notes(checker, algorithm):
+    return next(r for r in checker.report["recommendations"] if r["algorithm"] == algorithm)["notes"]
+
+
+@pytest.mark.parametrize("with_missing", [False, True])
+def test_nullable_dtypes_match_numpy_dtypes(with_missing):
+    df = _blobs()
+    df["n"] = np.arange(len(df)) % 7
+    if with_missing:
+        df.loc[:9, "x0"] = np.nan
+    expected = _suitability(_run(df)[0])
+    assert _suitability(_run(df.convert_dtypes())[0]) == expected
+
+
+def test_missing_value_placeholders_are_not_data():
+    df = _blobs()
+    df.loc[:39, "x0"] = -999
+    checker, results = _run(df)
+    assert checker.missingness_analysis["has_missing"] is True
+    assert results["cluster_shape"]["shape"] == "globular"
+    assert _suitability(checker)["KMeans"] == "high"
+
+
+def test_placeholder_does_not_drop_a_numeric_column():
+    df = _blobs()
+    df["x0"] = df["x0"].astype(str)
+    df.loc[0, "x0"] = "?"
+    _, results = _run(df)
+    assert results["feature_types"]["numeric_features"] == ["x0", "x1"]
+
+
+@pytest.mark.parametrize("d", [2, 5, 10])
+def test_single_population_has_no_cluster_tendency(d):
+    # Hopkins compares against a uniform box, so one Gaussian passes it without having clusters
+    checker, results = _run(_single_population(d))
+    assert results["clustering_tendency"]["hopkins"] >= 0.6
+    assert results["clustering_tendency"]["has_cluster_tendency"] is False
+    assert all(LEVELS[s] <= LEVELS["low"] for s in _suitability(checker).values())
+    assert any("single population" in caveat for caveat in checker.report["caveats"])
+
+
+def test_scaling_is_skipped_when_no_row_is_complete():
+    df = _blobs()
+    df["x1"] *= 1000
+    df["empty"] = np.nan
+    _, results = _run(df)
+    assert results["scaling_issues"]["scaling_needed"] is None
+
+
+def test_distance_check_memory_does_not_grow_with_features():
+    import tracemalloc
+    from overlays.ClusteringOverlay import ClusteringOverlay
+    overlay = ClusteringOverlay(_frame(np.random.default_rng(0).normal(size=(600, 400))))
+    tracemalloc.start()
+    try:
+        overlay.check_dimensionality()
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100e6  # a 500 x 500 x 400 array of differences would need 800 MB
+
+
+def test_min_samples_hint_stays_below_the_row_count():
+    df = _frame(np.random.default_rng(0).normal(size=(300, 200)))
+    checker, _ = _run(df)
+    for algorithm in ("DBSCAN", "OPTICS"):
+        assert any("min_samples ≈ 15" in note for note in _notes(checker, algorithm))
+
+
+def test_repeated_integer_values_are_not_outliers():
+    df = _frame(np.random.default_rng(0).integers(0, 3, size=(500, 3)))
+    _, results = _run(df)
+    assert results["outliers"]["has_noise"] is False
+    assert results["outliers"]["outlier_frac"] == 0
+    # Stacked points have zero spacing, so density can't be compared either way
+    assert results["density_variation"]["varying_density"] is None
+
+
+@pytest.mark.parametrize("df", [
+    pd.DataFrame({"a": [], "b": []}, dtype=float),
+    pd.DataFrame({"a": np.ones(100), "b": np.ones(100)}),
+    _blobs().head(10),
+], ids=["empty", "constant", "few_rows"])
+def test_unassessable_data_has_unknown_status(df):
+    _, results = _run(df, algorithm="KMeans")
+    assert results["status"] == "unknown"
+    assert "could not be assessed" in results["reason"]
+
+
+def test_definite_failure_outranks_skipped_geometry():
+    df = pd.DataFrame({"a": np.ones(60_000), "b": np.ones(60_000)})
+    _, results = _run(df, algorithm="Spectral")
+    assert results["status"] == "unsuitable"
+
+
+def test_text_only_data_rules_out_methods_that_need_coordinates():
+    df = pd.DataFrame({"a": ["u", "v"] * 50, "b": ["x", "y", "z", "w"] * 25})
+    suitability = _suitability(_run(df)[0])
+    for algorithm in ("KMeans", "MiniBatchKMeans", "GaussianMixture"):
+        assert suitability[algorithm] == "unsuitable"
+    assert suitability["DBSCAN"] != "unsuitable"  # can still use precomputed Gower distances
+
+
+def test_inconclusive_shape_note_agrees_with_the_regions_found():
+    X = datasets.make_blobs(500, centers=3, random_state=2, cluster_std=0.8)[0]
+    checker, results = _run(_frame(X))
+    assert results["cluster_shape"]["n_dense_regions"] == 2
+    notes = " ".join(_notes(checker, "KMeans"))
+    assert "no separated dense regions" not in notes
+    assert "inconclusive" in notes
