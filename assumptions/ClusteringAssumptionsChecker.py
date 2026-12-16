@@ -15,7 +15,6 @@ ALIASES = {
     "gmm": "GaussianMixture", "gaussianmixture": "GaussianMixture",
     "spectral": "SpectralClustering", "spectralclustering": "SpectralClustering",
 }
-NEEDS_K = {"KMeans", "MiniBatchKMeans", "AgglomerativeClustering", "GaussianMixture", "SpectralClustering"}
 
 # Effect of a dataset characteristic on an algorithm, from worst to best:
 # FAIL makes it unsuitable, CAP limits it to "low", each WARN lowers it one level from "high".
@@ -72,8 +71,16 @@ RULES = [
     ("geometry_skipped", lambda f: not f["n_samples_ok"], {
         a: (WARN, "Cluster geometry could not be assessed: {skip_reason}") for a in ALGORITHMS
     }),
-    ("shape_unknown", lambda f: f["shape"] is None and f["n_samples_ok"], {
+    ("no_numeric", lambda f: f["no_numeric"], {
+        a: (FAIL, "No numeric columns: this algorithm needs numeric coordinates, not just distances")
+        for a in (*KMEANS_FAMILY, "GaussianMixture")
+    }),
+    ("shape_unknown", lambda f: f["shape"] is None and f["n_samples_ok"] and f["n_dense_regions"] < 2, {
         a: (NOTE, "Cluster shape could not be assessed (no separated dense regions), so convexity is unverified")
+        for a in (*KMEANS_FAMILY, "GaussianMixture")
+    }),
+    ("shape_inconclusive", lambda f: f["shape"] is None and f["n_samples_ok"] and f["n_dense_regions"] >= 2, {
+        a: (NOTE, "Cluster shape is inconclusive: some of the {n_dense_regions} dense regions probably hold several touching clusters")
         for a in (*KMEANS_FAMILY, "GaussianMixture")
     }),
     ("overlapping", lambda f: f["overlapping"], {
@@ -102,7 +109,7 @@ RULES = [
         "OPTICS": (GOOD, "Labels the {outlier_pct} outliers as noise (-1)"),
     }),
     ("no_tendency", lambda f: f["tendency"] == "none", {
-        a: (CAP, "Data shows no cluster tendency (Hopkins {hopkins}); any clusters found are likely arbitrary") for a in ALGORITHMS
+        a: (CAP, "Data shows no sign of separate clusters (see the clustering tendency check); any clusters found are likely arbitrary") for a in ALGORITHMS
     }),
     ("concentrated", lambda f: f["distances_concentrated"], {
         **{a: (WARN, "Distances are concentrated across {n_features} features; reduce dimensionality (PCA) first") for a in ALGORITHMS},
@@ -172,8 +179,11 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
         super().__init__(df, target=None, algorithm=self._canonical(algorithm))
         self.overlay = ClusteringOverlay(self.df, suppress_missing_warnings=True,
                                          max_samples=max_samples, random_state=random_state)
-        # Like the geometric checks, judge feature scales on complete rows rather than skipping
-        self.shared_overlay = SharedOverlay(self.df.dropna(), None, suppress_missing_warnings=True)
+        # Like the geometric checks, judge feature scales on complete rows. With too few of those to
+        # compare spreads, pass the full frame so the check sees the missing values and skips itself
+        complete = self.df.dropna()
+        self.shared_overlay = SharedOverlay(complete if len(complete) >= 2 else self.df, None,
+                                            suppress_missing_warnings=True)
         self.missingness_analysis = self._generate_missingness_analysis()
 
     @staticmethod
@@ -204,6 +214,7 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
         n = r["sample_size"]["n_samples"]
         return {
             "shape": r["cluster_shape"].get("shape"),
+            "n_dense_regions": r["cluster_shape"].get("n_dense_regions"),
             "overlapping": bool(r["cluster_shape"].get("overlapping")),
             "unequal_variance": verdict(r["cluster_variance"], "unequal_variance"),
             "spread_ratio": r["cluster_variance"].get("spread_ratio"),
@@ -217,7 +228,6 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
             "has_noise": verdict(outliers, "has_noise"),
             "outlier_pct": f"{outliers['outlier_frac']:.1%}" if outliers.get("outlier_frac") is not None else None,
             "tendency": r["clustering_tendency"].get("strength"),
-            "hopkins": r["clustering_tendency"].get("hopkins"),
             "distances_concentrated": verdict(r["dimensionality"], "distances_concentrated"),
             "n_features": r["sample_size"]["n_features"],
             "n_samples": f"{n:,}",
@@ -225,7 +235,10 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
             "skip_reason": outliers["notes"].rstrip("."),
             "large_n": r["sample_size"]["large_n"],
             "very_large_n": r["sample_size"]["very_large_n"],
+            # Twice the dimensions is the usual starting point, capped at 5% of rows for wide data
+            "min_samples": max(4, min(2 * (r["sample_size"]["n_features"] or 2), n // 20)),
             "mixed_types": r["feature_types"]["mixed_types"],
+            "no_numeric": not r["feature_types"]["numeric_features"],
             "has_duplicates": r["duplicates"]["has_duplicates"],
             "has_tied_values": verdict(r["tied_values"], "has_tied_values"),
             "tied_list": ", ".join(map(str, r["tied_values"]["tied_columns"])),
@@ -256,7 +269,7 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
         k = facts["estimated_k"]
         hints = {
             "k_hint": f" (the data suggests about {k})" if k and k >= 2 else "",
-            "min_samples": max(4, 2 * (facts["n_features"] or 2)),
+            "min_samples": facts["min_samples"],
         }
         order = {FAIL: 0, CAP: 1, WARN: 2, GOOD: 3, NOTE: 4}
         notes = [note for _, note in sorted(effects, key=lambda e: order[e[0]])]
@@ -309,7 +322,10 @@ class ClusteringAssumptionsChecker(BaseAssumptionsChecker):
             self.help_algorithms()
         else:
             assessment = self._assess(self.algorithm, facts)
-            results["status"] = STATUS[assessment["suitability"]]
+            if facts["n_samples_ok"] or assessment["suitability"] == "unsuitable":
+                results["status"] = STATUS[assessment["suitability"]]
+            else:  # geometry was skipped, and nothing else rules the algorithm out
+                results["status"] = "unknown"
             results["reason"] = assessment["reason"]
             results["advice"] = assessment["notes"]
         self.report["assumptions"] = results

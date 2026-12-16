@@ -106,3 +106,33 @@ def test_export_json_keeps_booleans(regression_df):
     exported = json.loads(checker.export_report("json"))["assumptions"]
     assert isinstance(exported["linearity"]["linearity"], bool)
     assert exported["scaling"]["required_for_model"] is False
+
+
+@pytest.mark.parametrize("with_missing", [False, True])
+def test_nullable_dtypes_match_numpy_dtypes(regression_df, with_missing):
+    df = regression_df.copy()
+    df["n"] = range(len(df))
+    if with_missing:
+        df.loc[:9, "p"] = float("nan")
+    expected = RegressionAssumptionsChecker(df, "t", algorithm="LinearRegression").check_assumptions()
+    results = RegressionAssumptionsChecker(df.convert_dtypes(), "t", algorithm="LinearRegression").check_assumptions()
+    assert results["linearity"]["p_value"] == pytest.approx(expected["linearity"]["p_value"])
+    assert results["status"] == expected["status"]
+
+
+def test_placeholder_does_not_turn_zip_codes_into_numbers(regression_df):
+    df = regression_df.copy()
+    df["zip"] = [f"0{1000 + i % 90}" for i in range(len(df))]
+    df.loc[0, "zip"] = "?"
+    checker = RegressionAssumptionsChecker(df, "t", algorithm="LinearRegression")
+    results = checker.check_assumptions()
+    assert checker.df["zip"].iloc[1] == "01001"
+    assert pd.isna(checker.df["zip"].iloc[0])
+    assert "zip" in results["linearity"]["notes"]  # excluded as non-numeric
+
+
+def test_zero_and_decimals_still_convert_to_numbers(regression_df):
+    df = regression_df.copy()
+    df["q"] = ["?", "0", "0.5", "-0.25"] * (len(df) // 4)
+    checker = RegressionAssumptionsChecker(df, "t")
+    assert pd.api.types.is_float_dtype(checker.df["q"])
